@@ -30,6 +30,8 @@ void hV_Board::b_begin(pins_t board, uint8_t family, uint16_t delayCS)
     b_pin = board;
     b_family = family;
     b_delayCS = delayCS;
+    b_splitCommandData = false;
+    b_slaveAlwaysSelected = false;
     b_fsmPowerScreen = FSM_OFF;
 }
 
@@ -197,7 +199,16 @@ void hV_Board::b_sendIndexFixedSelect(uint8_t index, uint8_t data, uint32_t size
     hV_HAL_SPI_transfer(index);
     delayMicroseconds(b_delayCS); // Longer delay for large screens
 
+    if (b_splitCommandData)
+    {
+        digitalWrite(b_pin.panelCS, HIGH);
+        if (b_pin.panelCSS != NOT_CONNECTED)
+            digitalWrite(b_pin.panelCSS, HIGH);
+        delayMicroseconds(b_delayCS);
+    }
     digitalWrite(b_pin.panelDC, HIGH); // DC High = Data
+    if (b_splitCommandData)
+        b_select(select); // Re-select only the intended half for its data.
 
     delayMicroseconds(b_delayCS); // Longer delay for large screens
     for (uint32_t i = 0; i < size; i++)
@@ -268,6 +279,11 @@ void hV_Board::b_sendIndexData(uint8_t index, const uint8_t * data, uint32_t siz
 // Software SPI Master protocol setup
 void hV_Board::b_sendIndexDataSelect(uint8_t index, const uint8_t * data, uint32_t size, uint8_t select)
 {
+    if (b_splitCommandData && b_pin.panelCSS == NOT_CONNECTED && !b_slaveAlwaysSelected)
+    {
+        b_sendIndexData(index, data, size);
+        return;
+    }
     digitalWrite(b_pin.panelDC, LOW); // DC Low = Command
     b_select(select); // Select half of large screen
 
@@ -275,7 +291,16 @@ void hV_Board::b_sendIndexDataSelect(uint8_t index, const uint8_t * data, uint32
     hV_HAL_SPI_transfer(index);
     delayMicroseconds(b_delayCS); // Longer delay for large screens
 
+    if (b_splitCommandData)
+    {
+        digitalWrite(b_pin.panelCS, HIGH);
+        if (b_pin.panelCSS != NOT_CONNECTED)
+            digitalWrite(b_pin.panelCSS, HIGH);
+        delayMicroseconds(b_delayCS);
+    }
     digitalWrite(b_pin.panelDC, HIGH); // DC High = Data
+    if (b_splitCommandData)
+        b_select(select);
 
     delayMicroseconds(b_delayCS); // Longer delay for large screens
     for (uint32_t i = 0; i < size; i++)
@@ -332,6 +357,11 @@ void hV_Board::b_select(uint8_t select)
 
 void hV_Board::b_sendCommandDataSelect8(uint8_t command, uint8_t data, uint8_t select)
 {
+    if (b_splitCommandData)
+    {
+        b_sendIndexDataSelect(command, &data, 1, select);
+        return;
+    }
     digitalWrite(b_pin.panelDC, LOW); // LOW = command
     b_select(select); // Select half of large screen
 

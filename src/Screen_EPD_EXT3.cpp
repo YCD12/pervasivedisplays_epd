@@ -38,6 +38,7 @@
 
 // Library header
 #include "Screen_EPD_EXT3.h"
+#include <new>
 
 //
 // === COG section
@@ -72,17 +73,34 @@ void Screen_EPD_EXT3::COG_LargeCJ_reset()
     b_reset(200, 20, 200, 200, 5); // large
 }
 
-void Screen_EPD_EXT3::COG_LargeCJ_getDataOTP()
+bool Screen_EPD_EXT3::COG_LargeCJ_waitBusy()
+{
+    const uint32_t started = millis();
+    while (digitalRead(b_pin.panelBusy) != HIGH)
+    {
+        if ((uint32_t)(millis() - started) >= 120000UL)
+        {
+            digitalWrite(b_pin.panelCS, HIGH);
+            if (b_pin.panelCSS != NOT_CONNECTED) digitalWrite(b_pin.panelCSS, HIGH);
+            s_fail("BUSY stayed LOW for 120 s; check BUSY/power, then power-cycle the panel");
+            return false;
+        }
+        delay(32);
+    }
+    return true;
+}
+
+void Screen_EPD_EXT3::COG_LargeCJ_readDataOTP(uint16_t & _readBytes)
 {
     // Application note § none
     // Application note § 1.5 Read MTP data
     // Application note § 1.6 Read MTP data
-    uint16_t _readBytes = 0;
+    _readBytes = 0;
     uint8_t ui8 = 0; // dummy
     u_flagOTP = false;
 
     COG_LargeCJ_reset();
-    if (b_family == FAMILY_LARGE)
+    if ((b_family == FAMILY_LARGE) and (b_pin.panelCSS != NOT_CONNECTED))
     {
         digitalWrite(b_pin.panelCSS, HIGH); // Unselect slave panel
     }
@@ -136,8 +154,8 @@ void Screen_EPD_EXT3::COG_LargeCJ_getDataOTP()
 
             mySerial.println();
             mySerial.println(formatString("hV * OTP failed for screen %i-%cS-0%c", u_codeSize, u_codeFilm, u_codeDriver));
-            while (0x01);
-            break;
+            s_fail("Unsupported large-panel OTP protocol");
+            return;
     }
 
     digitalWrite(b_pin.panelDC, HIGH); // Data
@@ -152,22 +170,99 @@ void Screen_EPD_EXT3::COG_LargeCJ_getDataOTP()
 
     // End of OTP reading
     digitalWrite(b_pin.panelCS, HIGH); // Unselect
+}
+
+void Screen_EPD_EXT3::COG_LargeCJ_getDataOTP()
+{
+    uint16_t _readBytes = 0;
+    COG_LargeCJ_readDataOTP(_readBytes);
+    if (u_lastError != nullptr) return;
 
     // Check
     if (u_codeDriver == DRIVER_B)
     {
-        // No check for DRIVER_B
+        // DRIVER_B has no documented common magic byte. Reject a disconnected
+        // SDIO line before its contents can be used as DC/DC parameters.
+        bool allZero = true;
+        bool allFF = true;
+        for (uint16_t index = 0; index < _readBytes; ++index)
+        {
+            allZero = allZero and (COG_data[index] == 0x00);
+            allFF = allFF and (COG_data[index] == 0xff);
+        }
+        if (allZero or allFF)
+        {
+            s_fail("Large-panel OTP is all 00/FF; check CS, RESET and bidirectional SDIO");
+            return;
+        }
+        mySerial.println(formatString("hV . Large-panel OTP read: %i bytes, COG type 0x%02x", _readBytes, COG_data[1]));
+        if (u_singleCS)
+        {
+            // Reject unstable SDIO reads before using any booster parameters.
+            COG_LargeCJ_reset();
+            digitalWrite(b_pin.panelDC, LOW);
+            digitalWrite(b_pin.panelCS, LOW);
+            hV_HAL_SPI3_write(0xb9);
+            delay(5);
+            digitalWrite(b_pin.panelDC, HIGH);
+            hV_HAL_SPI3_read(); // Dummy
+            bool repeatable = true;
+            for (uint16_t index = 0; index < _readBytes; ++index)
+            {
+                const uint8_t value = hV_HAL_SPI3_read();
+                repeatable = repeatable and (value == COG_data[index]);
+            }
+            digitalWrite(b_pin.panelCS, HIGH);
+            if (!repeatable)
+            {
+                s_fail("Large-panel OTP reads differ; check SDIO before refreshing");
+                return;
+            }
+            mySerial.println("hV . SingleCS experimental profile: repeatable OTP; full-plane upload, no slave selection");
+            for (uint16_t row = 0; row < _readBytes; row += 16)
+            {
+                mySerial.print(formatString("%02x:", row));
+                for (uint16_t col = 0; col < 16; ++col)
+                    mySerial.print(formatString(" %02x", COG_data[row + col]));
+                mySerial.println();
+            }
+
+            // PDI's EPD_Driver_GU_large uses this exact DUW for one B98 half:
+            // 60 bytes per row * 768 rows = 46080 bytes. Its 12-inch Spectra
+            // application note requires separate CS/CSS uploads of that size.
+            // A repeatable OTP read alone does not make a whole-plane write
+            // valid: reject this known legacy half-window in SingleCS mode.
+            const uint8_t legacyHalfWindow[6] = {0x00, 0x3b, 0x00, 0x00, 0xff, 0x02};
+            if (memcmp(&COG_data[0x15], legacyHalfWindow, sizeof(legacyHalfWindow)) == 0)
+            {
+                s_fail("OTP identifies the legacy 480x768 half-panel window; SingleCS full-frame upload is incompatible");
+                return;
+            }
+        }
     }
     else if (u_codeDriver == DRIVER_8)
     {
         if (COG_data[0] == 0xa5)
         {
             mySerial.println(formatString("hV . OTP check passed - First 0x%02x as expected", COG_data[0]));
+            if (u_eScreen_EPD == eScreen_EPD_B98_FS_08)
+            {
+                uint8_t first[80];
+                memcpy(first, COG_data, sizeof(first));
+                COG_LargeCJ_readDataOTP(_readBytes);
+                if ((u_lastError != nullptr) or memcmp(first, COG_data, sizeof(first)) != 0)
+                {
+                    s_fail("Legacy A8 OTP reads differ; check SDIO before refreshing");
+                    return;
+                }
+                mySerial.println("hV . Legacy A8 OTP: 80 bytes, A5 signature, repeatable");
+            }
         }
         else
         {
             mySerial.println(formatString("hV * OTP check failed - First 0x%02x, expected 0x%02x", COG_data[0], 0xa5));
-            while (0x01);
+            s_fail("Large-panel OTP signature check failed");
+            return;
         }
     }
 
@@ -179,6 +274,11 @@ void Screen_EPD_EXT3::COG_LargeCJ_initial()
     // Application note § 3.1 Initial flow chart
 
     COG_LargeCJ_reset();
+
+    if (!COG_LargeCJ_waitBusy())
+    {
+        return;
+    }
 
     if (u_codeDriver == DRIVER_B)
     {
@@ -198,6 +298,25 @@ void Screen_EPD_EXT3::COG_LargeCJ_sendImageData()
     FRAMEBUFFER_TYPE blackBuffer = s_newImage;
     FRAMEBUFFER_TYPE redBuffer = s_newImage + u_pageColourSize;
 
+    if (u_singleCS)
+    {
+        // Experimental single-CS path. Keep the panel's own OTP windows and
+        // addressing parameters; upload each whole colour plane exactly once.
+        // Splitting the buffer into legacy master/slave halves loses half the
+        // image on a controller which actually accepts a complete frame.
+        const uint8_t duwOffset = (u_codeDriver == DRIVER_8) ? 0x16 : 0x15;
+        const uint8_t ramOffset = (u_codeDriver == DRIVER_8) ? 0x13 : 0x12;
+        b_sendIndexData(0x13, &COG_data[duwOffset], 6); // DUW
+        b_sendIndexData(0x90, &COG_data[0x0c], 4); // DRFW
+        b_sendIndexData(0x12, &COG_data[ramOffset], 3); // RAM_RW
+        b_sendIndexData(0x10, blackBuffer, u_pageColourSize);
+        b_sendIndexData(0x12, &COG_data[ramOffset], 3); // RAM_RW
+        b_sendIndexData(0x11, redBuffer, u_pageColourSize);
+        return;
+    }
+
+    // SlaveAlwaysSelected deliberately keeps this order: the master writes
+    // reach both chips, then writes with master CS HIGH replace only the slave.
     // Application note § 4. Input image to the EPD
     // Application note § 3.2 Send image to the EPD
     if (u_codeDriver == DRIVER_B)
@@ -295,6 +414,9 @@ void Screen_EPD_EXT3::COG_LargeCJ_update()
     // Application note § 3.1 Initial flow chart
     // Application note § 3.3 DC/DC soft-start
     // Application note § 4. Send updating command
+    // Use the same official legacy sequence for the measured B98 controller,
+    // whether broadcasting a diagnostic image or addressing each half by CS.
+    const bool legacyB98 = (u_eScreen_EPD == eScreen_EPD_B98_FS_08);
     if (u_codeDriver == DRIVER_B)
     {
         // Initial COG
@@ -329,22 +451,25 @@ void Screen_EPD_EXT3::COG_LargeCJ_update()
         b_sendCommandDataSelect8(0xa7, 0x00, PANEL_CS_MASTER);
         delay(100);
 
-        // SLAVE
-        b_sendCommandDataSelect8(0x44, 0x00, PANEL_CS_SLAVE);
-        b_sendCommandDataSelect8(0x45, 0x80, PANEL_CS_SLAVE);
+        if (!u_singleCS)
+        {
+            // SLAVE: only on a panel with an independent slave chip select.
+            b_sendCommandDataSelect8(0x44, 0x00, PANEL_CS_SLAVE);
+            b_sendCommandDataSelect8(0x45, 0x80, PANEL_CS_SLAVE);
 
-        b_sendCommandDataSelect8(0xa7, 0x10, PANEL_CS_SLAVE);
-        delay(100);
-        b_sendCommandDataSelect8(0xa7, 0x00, PANEL_CS_SLAVE);
-        delay(100);
+            b_sendCommandDataSelect8(0xa7, 0x10, PANEL_CS_SLAVE);
+            delay(100);
+            b_sendCommandDataSelect8(0xa7, 0x00, PANEL_CS_SLAVE);
+            delay(100);
 
-        b_sendCommandDataSelect8(0x44, 0x06, PANEL_CS_SLAVE);
-        b_sendCommandDataSelect8(0x45, indexTemperature, PANEL_CS_SLAVE);
+            b_sendCommandDataSelect8(0x44, 0x06, PANEL_CS_SLAVE);
+            b_sendCommandDataSelect8(0x45, indexTemperature, PANEL_CS_SLAVE);
 
-        b_sendCommandDataSelect8(0xa7, 0x10, PANEL_CS_SLAVE);
-        delay(100);
-        b_sendCommandDataSelect8(0xa7, 0x00, PANEL_CS_SLAVE);
-        delay(100);
+            b_sendCommandDataSelect8(0xa7, 0x10, PANEL_CS_SLAVE);
+            delay(100);
+            b_sendCommandDataSelect8(0xa7, 0x00, PANEL_CS_SLAVE);
+            delay(100);
+        }
 
         // After
         b_sendCommandDataSelect8(0x60, COG_data[0x0b], PANEL_CS_BOTH); // TCON
@@ -360,8 +485,11 @@ void Screen_EPD_EXT3::COG_LargeCJ_update()
         b_sendCommandDataSelect8(0x05, 0x00, PANEL_CS_BOTH);
         delay(10);
 
-        b_sendCommandDataSelect8(0xc2, 0x3f, PANEL_CS_BOTH);
-        delay(1);
+        if (!legacyB98)
+        {
+            b_sendCommandDataSelect8(0xc2, 0x3f, PANEL_CS_BOTH);
+            delay(1);
+        }
 
         b_sendCommandDataSelect8(0xd8, COG_data[0x1d], PANEL_CS_BOTH); // MS_SYNC
         b_sendCommandDataSelect8(0xd6, COG_data[0x1e], PANEL_CS_BOTH); // BVSS
@@ -392,27 +520,27 @@ void Screen_EPD_EXT3::COG_LargeCJ_update()
         b_sendCommandDataSelect8(0xa7, 0x00, PANEL_CS_MASTER);
         delay(100);
 
-        // Slave
-        b_sendCommandDataSelect8(0x44, 0x00, PANEL_CS_SLAVE);
-        b_sendCommandDataSelect8(0x45, 0x80, PANEL_CS_SLAVE);
-
-        b_sendCommandDataSelect8(0xa7, 0x10, PANEL_CS_SLAVE);
-        delay(100);
-        b_sendCommandDataSelect8(0xa7, 0x00, PANEL_CS_SLAVE);
-        delay(100);
-
-        b_sendCommandDataSelect8(0x44, 0x06, PANEL_CS_SLAVE);
-        b_sendCommandDataSelect8(0x45, indexTemperature, PANEL_CS_SLAVE);
-
-        b_sendCommandDataSelect8(0xa7, 0x10, PANEL_CS_SLAVE);
-        delay(100);
-        b_sendCommandDataSelect8(0xa7, 0x00, PANEL_CS_SLAVE);
-        delay(100);
+        if (!u_singleCS)
+        {
+            b_sendCommandDataSelect8(0x44, 0x00, PANEL_CS_SLAVE);
+            b_sendCommandDataSelect8(0x45, 0x80, PANEL_CS_SLAVE);
+            b_sendCommandDataSelect8(0xa7, 0x10, PANEL_CS_SLAVE);
+            delay(100);
+            b_sendCommandDataSelect8(0xa7, 0x00, PANEL_CS_SLAVE);
+            delay(100);
+            b_sendCommandDataSelect8(0x44, 0x06, PANEL_CS_SLAVE);
+            b_sendCommandDataSelect8(0x45, indexTemperature, PANEL_CS_SLAVE);
+            b_sendCommandDataSelect8(0xa7, 0x10, PANEL_CS_SLAVE);
+            delay(100);
+            b_sendCommandDataSelect8(0xa7, 0x00, PANEL_CS_SLAVE);
+            delay(100);
+        }
 
         // After
         b_sendCommandDataSelect8(0x60, COG_data[0x0b], PANEL_CS_BOTH); // TCON
         b_sendCommandDataSelect8(0x61, COG_data[0x1c], PANEL_CS_MASTER); // STV_DIR Master only
-        b_sendCommandDataSelect8(0x01, COG_data[0x10], PANEL_CS_BOTH); // DCTL
+        if (!legacyB98)
+            b_sendCommandDataSelect8(0x01, COG_data[0x10], PANEL_CS_BOTH); // DCTL
         b_sendCommandDataSelect8(0x02, COG_data[0x11], PANEL_CS_BOTH); // VCOM
     }
 
@@ -420,6 +548,23 @@ void Screen_EPD_EXT3::COG_LargeCJ_update()
     // Application note § 3.3 DC/DC soft-start
     // DRIVER_B = 0x28, DRIVER_8 = 0x20
     uint8_t offsetFrame = (u_codeDriver == DRIVER_B) ? 0x28 : 0x20;
+    if (u_singleCS || legacyB98)
+        mySerial.println(formatString("hV . DC/DC soft-start: OTP offset %02x, BUSY=%i", offsetFrame, digitalRead(b_pin.panelBusy)));
+
+    // EPD_Driver_GU_large::_DCDC_softStart seeds register 0x51 BEFORE the
+    // first booster switch. Derive its 50 01 initial value from the actual
+    // first format-1 stage so the connected legacy controller never enables
+    // its booster with an uninitialised pulse-width register.
+    if (legacyB98 && (COG_data[offsetFrame] & 0x80)
+        && (COG_data[offsetFrame] & 0x7f))
+    {
+        const uint8_t initialPulse[2] = {
+            (uint8_t)(COG_data[offsetFrame + 1] + COG_data[offsetFrame + 3]),
+            (uint8_t)(COG_data[offsetFrame + 2] + COG_data[offsetFrame + 4])
+        };
+        b_sendIndexDataSelect(0x51, initialPulse, sizeof(initialPulse), PANEL_CS_BOTH);
+        mySerial.println(formatString("hV . DC/DC initial pulse 0x51=%02x %02x before first switch", initialPulse[0], initialPulse[1]));
+    }
 
     // Filter for register 0x09
     uint8_t _filter09 = 0xff;
@@ -441,6 +586,8 @@ void Screen_EPD_EXT3::COG_LargeCJ_update()
     for (uint8_t stage = 0; stage < 4; stage += 1)
     {
         uint8_t offset = offsetFrame + 0x08 * stage;
+        if (u_singleCS || legacyB98)
+            mySerial.println(formatString("hV . DC/DC stage %i, control=%02x", stage + 1, COG_data[offset]));
         uint8_t FORMAT = COG_data[offset] & 0x80;
         uint8_t REPEAT = COG_data[offset] & 0x7f;
 
@@ -510,10 +657,23 @@ void Screen_EPD_EXT3::COG_LargeCJ_update()
         }
     }
 
+    if (legacyB98)
+        delay(10); // Official EPD_Driver_GU_large final booster stabilisation.
+    if (u_singleCS || legacyB98)
+        mySerial.println(formatString("hV . DC/DC sequence sent; before refresh BUSY=%i", digitalRead(b_pin.panelBusy)));
+
     // Display Refresh Start
     // Application note § 4. Send updating command
-    b_waitBusy();
+    if (!COG_LargeCJ_waitBusy())
+    {
+        return;
+    }
     b_sendCommandDataSelect8(0x15, 0x3c, PANEL_CS_BOTH);
+    // The official EPD_Driver_GU_large allows 5 ms for BUSY to assert after
+    // the refresh command. Without it, powerOff() can sample the old HIGH.
+    delay(5);
+    if (u_singleCS || legacyB98)
+        mySerial.println(formatString("hV . Refresh command sent; BUSY=%i (LOW means active)", digitalRead(b_pin.panelBusy)));
 }
 
 void Screen_EPD_EXT3::COG_LargeCJ_powerOff()
@@ -521,7 +681,10 @@ void Screen_EPD_EXT3::COG_LargeCJ_powerOff()
     // Application note § 5. Turn-off DC/DC
 
     // DC-DC off
-    b_waitBusy();
+    if (!COG_LargeCJ_waitBusy())
+    {
+        return;
+    }
 
     switch (u_eScreen_EPD)
     {
@@ -1105,16 +1268,41 @@ void Screen_EPD_EXT3::COG_SmallCJ_powerOff()
 //
 // === Class section
 //
-Screen_EPD_EXT3::Screen_EPD_EXT3(eScreen_EPD_t eScreen_EPD_EXT3, pins_t board)
+Screen_EPD_EXT3::Screen_EPD_EXT3(eScreen_EPD_t eScreen_EPD_EXT3, pins_t board, uint32_t spiSpeed,
+                               EPD_PanelInterface panelInterface)
 {
     u_eScreen_EPD = eScreen_EPD_EXT3;
     b_pin = board;
     s_newImage = 0; // nullptr
-    COG_data[0] = 0;
+    v_orientation = 0;
+    memset(COG_data, 0, sizeof(COG_data));
+    u_spiSpeed = hV_HAL_min(hV_HAL_max(spiSpeed, 100000UL), 16000000UL);
+    u_singleCS = (panelInterface == EPD_PanelInterface::SingleCS);
+    u_slaveAlwaysSelected = (panelInterface == EPD_PanelInterface::SlaveAlwaysSelected);
+}
+
+bool Screen_EPD_EXT3::isReady() const
+{
+    return u_initialised;
+}
+
+const char * Screen_EPD_EXT3::lastError() const
+{
+    return u_lastError;
+}
+
+void Screen_EPD_EXT3::s_fail(const char * message)
+{
+    u_initialised = false;
+    u_lastError = message;
+    mySerial.print("hV * ");
+    mySerial.println(message);
 }
 
 void Screen_EPD_EXT3::begin()
 {
+    u_initialised = false;
+    u_lastError = nullptr;
     // u_eScreen_EPD = eScreen_EPD_EXT3;
     u_codeSize = SCREEN_SIZE(u_eScreen_EPD);
     u_codeFilm = SCREEN_FILM(u_eScreen_EPD);
@@ -1152,11 +1340,32 @@ void Screen_EPD_EXT3::begin()
     // === Large screen section
     //
     // Check panelCSS for large screens
-    if (((u_codeSize == SIZE_969) or (u_codeSize == SIZE_1198)) and (b_pin.panelCSS == NOT_CONNECTED))
+    if (u_slaveAlwaysSelected && (u_eScreen_EPD != eScreen_EPD_B98_FS_08 || b_pin.panelCSS != NOT_CONNECTED))
+    {
+        s_fail("SlaveAlwaysSelected requires the measured B98 A8 profile and no GPIO for the externally held-low slave CS");
+        return;
+    }
+    if (u_singleCS and (u_eScreen_EPD != eScreen_EPD_B98_JS_0B) and (u_eScreen_EPD != eScreen_EPD_B98_FS_08))
+    {
+        s_fail("SingleCS bring-up supports B98_JS_0B or the measured legacy B98_FS_08 interface");
+        return;
+    }
+    if (u_singleCS and (b_pin.panelCSS != NOT_CONNECTED))
+    {
+        s_fail("SingleCS requires panelCSS = NOT_CONNECTED; select Automatic for the legacy CS/CSS interface");
+        return;
+    }
+    if (!u_singleCS && !u_slaveAlwaysSelected && ((u_codeSize == SIZE_969) or (u_codeSize == SIZE_1198)) and (b_pin.panelCSS == NOT_CONNECTED))
     {
         mySerial.println();
         mySerial.println("hV * Required pin panelCSS is NOT_CONNECTED");
-        while (0x01);
+        s_fail("Automatic large-panel mode requires CS/CSS; a single-FPC B98 needs an explicit SingleCS profile");
+        return;
+    }
+    if (((u_codeSize == SIZE_969) or (u_codeSize == SIZE_1198)) and (b_pin.panelCS == b_pin.panelCSS))
+    {
+        s_fail("Large-panel CS and CSS must use different GPIOs");
+        return;
     }
     //
     // === End of Large screen section
@@ -1192,6 +1401,11 @@ void Screen_EPD_EXT3::begin()
     //
     // === End of touch section
     //
+
+    // Match the original EPD_Driver_GU_large command/data CS boundaries for
+    // the legacy B98 controller, with either diagnostic or separate CS wiring.
+    b_splitCommandData = (u_eScreen_EPD == eScreen_EPD_B98_FS_08);
+    b_slaveAlwaysSelected = u_slaveAlwaysSelected;
 
     // Sizes
     switch (u_codeSize)
@@ -1290,6 +1504,12 @@ void Screen_EPD_EXT3::begin()
     v_screenDiagonal = u_codeSize;
 
     // Report
+    if (u_codeSize == SIZE_1198)
+    {
+        mySerial.println(u_slaveAlwaysSelected ? "hV = B98 interface: experimental slave CS held LOW, full 960x768 image"
+            : u_singleCS ? "hV = B98 interface: SingleCS (experimental, full colour planes)"
+                                  : "hV = B98 interface: legacy master/slave CS/CSS");
+    }
     mySerial.println(formatString("hV = Screen %s", WhoAmI().c_str()));
     mySerial.println(formatString("hV = Size %ix%i", screenSizeX(), screenSizeY()));
     mySerial.println(formatString("hV = Number %i-%cS-0%c", u_codeSize, u_codeFilm, u_codeDriver));
@@ -1304,28 +1524,6 @@ void Screen_EPD_EXT3::begin()
     // Actually for 1 colour; BWR requires 2 pages.
     u_pageColourSize = (uint32_t)u_bufferSizeV * (uint32_t)u_bufferSizeH;
 
-#if defined(BOARD_HAS_PSRAM) // ESP32 PSRAM specific case
-
-    if (s_newImage == 0)
-    {
-        static uint8_t * _newFrameBuffer;
-        _newFrameBuffer = (uint8_t *) ps_malloc(u_pageColourSize * u_bufferDepth);
-        s_newImage = (uint8_t *) _newFrameBuffer;
-    }
-
-#else // default case
-
-    if (s_newImage == 0)
-    {
-        static uint8_t * _newFrameBuffer;
-        _newFrameBuffer = new uint8_t[u_pageColourSize * u_bufferDepth];
-        s_newImage = (uint8_t *) _newFrameBuffer;
-    }
-
-#endif // ESP32 BOARD_HAS_PSRAM
-
-    memset(s_newImage, 0x00, u_pageColourSize * u_bufferDepth);
-
     setTemperatureC(25); // 25 Celsius = 77 Fahrenheit
     b_fsmPowerScreen = FSM_OFF;
     if (b_pin.panelPower != NOT_CONNECTED)
@@ -1336,6 +1534,43 @@ void Screen_EPD_EXT3::begin()
     // Turn SPI on, initialise GPIOs and set GPIO levels
     // Reset panel and get tables
     resume();
+    if ((u_lastError != nullptr) or !u_flagOTP)
+    {
+        return;
+    }
+
+    if (u_singleCS and (u_codeDriver == DRIVER_8))
+    {
+        // Actual 2026-11-27 hardware: A8 reads A5 ... and this exact DUW.
+        // Address the verified 480x768 controller window without wrapping a
+        // 92160-byte image into its 46080-byte RAM. Full-panel layout remains
+        // a separate physical check; one FPC does not prove a one-chip panel.
+        const uint8_t window[] = {0x00, 0x3b, 0x00, 0x00, 0xff, 0x02};
+        if (memcmp(COG_data + 0x16, window, sizeof(window)) != 0)
+        {
+            s_fail("Legacy SingleCS controller has an unrecognised OTP window");
+            return;
+        }
+        v_screenSizeH = 480;
+        u_bufferSizeH = 60;
+        u_pageColourSize = 46080;
+        mySerial.println("hV = Measured controller window: 480x768, 46080 bytes per colour plane");
+    }
+
+    // Allocate only after OTP has established the accessible image geometry.
+    // The measured single-controller profile needs 92160 bytes, not 184320.
+#if defined(BOARD_HAS_PSRAM)
+    if (s_newImage == nullptr)
+        s_newImage = (uint8_t *)ps_malloc(u_pageColourSize * u_bufferDepth);
+#endif
+    if (s_newImage == nullptr)
+        s_newImage = new (std::nothrow) uint8_t[u_pageColourSize * u_bufferDepth];
+    if (s_newImage == nullptr)
+    {
+        s_fail("Frame-buffer allocation failed; check contiguous heap or PSRAM");
+        return;
+    }
+    memset(s_newImage, 0x00, u_pageColourSize * u_bufferDepth);
 
     // Fonts
     hV_Screen_Buffer::begin(); // Standard
@@ -1351,6 +1586,7 @@ void Screen_EPD_EXT3::begin()
 
     v_penSolid = false;
     u_invert = false;
+    u_initialised = true;
 
     //
     // === Touch section
@@ -1382,6 +1618,10 @@ void Screen_EPD_EXT3::suspend(uint8_t suspendScope)
 
 void Screen_EPD_EXT3::resume()
 {
+    if (u_lastError != nullptr)
+    {
+        return;
+    }
     // Target   FSM_ON
     // Source   FSM_OFF
     //          FSM_SLEEP
@@ -1401,11 +1641,16 @@ void Screen_EPD_EXT3::resume()
         {
             s_getDataOTP(); // 3-wire SPI read OTP memory
 
+            if (!u_flagOTP)
+            {
+                return;
+            }
+
             s_reset(); // Reset
         }
 
         // Start SPI, with unicity check
-        hV_HAL_SPI_begin(); // Standard 8 MHz
+        hV_HAL_SPI_begin(u_spiSpeed); // Standard 8 MHz, configurable for bring-up
         // hV_HAL_SPI_begin(16000000); // Fast 16 MHz, with unicity check
     }
 }
@@ -1489,6 +1734,11 @@ void Screen_EPD_EXT3::s_getDataOTP()
 
 void Screen_EPD_EXT3::s_flush(uint8_t updateMode)
 {
+    if (!u_initialised)
+    {
+        mySerial.println("hV * Refresh skipped: screen is not ready; check lastError()");
+        return;
+    }
     // Resume
     if (b_fsmPowerScreen != FSM_ON)
     {
@@ -1506,9 +1756,15 @@ void Screen_EPD_EXT3::s_flush(uint8_t updateMode)
         case FAMILY_LARGE:
 
             COG_LargeCJ_initial(); // Initialise
-            COG_LargeCJ_sendImageData(); // Send image data
-            COG_LargeCJ_update(); // Update
-            COG_LargeCJ_powerOff(); // Power off
+            if (u_lastError == nullptr)
+            {
+                COG_LargeCJ_sendImageData(); // Send image data
+                COG_LargeCJ_update(); // Update
+            }
+            if (u_lastError == nullptr)
+            {
+                COG_LargeCJ_powerOff(); // Power off
+            }
             break;
 
         case FAMILY_MEDIUM:
@@ -1738,6 +1994,12 @@ bool Screen_EPD_EXT3::s_orientCoordinates(uint16_t & x, uint16_t & y)
 
 uint32_t Screen_EPD_EXT3::s_getZ(uint16_t x1, uint16_t y1)
 {
+    if (u_singleCS)
+    {
+        // Full controller rows: 120 bytes for the experimental 960-wide path,
+        // or 60 bytes for the measured legacy controller's 480-wide window.
+        return (uint32_t)x1 * u_bufferSizeH + (y1 >> 3);
+    }
     uint32_t z1 = 0;
     // According to 11.98 inch Spectra Application Note
     // at http://www.pervasivedisplays.com/LiteratureRetrieve.aspx?ID=245146

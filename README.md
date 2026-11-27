@@ -1,6 +1,19 @@
 # pervasivedisplays_epd
 
-这是一个基于 `ESP32-S3` 驱动 `Pervasive Displays 741CS086` 电子纸屏的适配与示例工程。
+这是一个基于 `ESP32-S3` 驱动 Pervasive Displays 电子纸屏的适配与示例工程。
+
+`741CS086` 已有点亮记录；新增名义 12 寸 `E2B98JS0B5` 的驱动与诊断示例。当前实物使用实测旧版 A8 协议，烧录及接线见 [12 寸屏适配说明](docs/E2B98JS0B5_ESP32S3.md)。
+
+2026-11-27 已实机点亮完整 `960×768` 黑白红图像，用户照片确认半屏重复已解决。默认环境是 `b98_bwr_uart`：A8 协议，先广播第一半屏，再把主片选拉高写入另一半屏；沿用原有接线，使用 CH343 / COM8、16 MB Flash，不依赖 PSRAM。默认固件已烧入，每次全刷约 48 秒，详见 [实机调试记录](docs/bringup-2026-11-27.md)。
+
+已加入 [8 页官方风格图库](docs/B98_GALLERY.md)：总览、字体、几何、色板、方向、像素、官方 12 寸位图及电子价签。上电自动播放一轮，到第 8 页停止；串口仍可用 `1`–`8` 选页，`n/p` 翻页，`a` 重播一轮，`q` 停止；原来的 `t/s/w/k/r` 测试命令继续可用。
+
+在仓库根目录烧录当前 12 寸屏：
+
+```powershell
+pio run -e b98_bwr_uart -t upload --upload-port COM8
+pio device monitor --port COM8 -b 115200
+```
 
 本仓库以 Pervasive Displays 的 legacy 库 `PDLS_EXT3_Basic_Global` 为基础，结合当前硬件接线，完成了：
 
@@ -17,6 +30,10 @@
 - [examples/Common](./examples/Common)：库原始自带的官方 `Common` 示例
 - [examples/ESP32S3/EPD_741CS086_ESP32S3](./examples/ESP32S3/EPD_741CS086_ESP32S3)：`ESP32-S3 + 741CS086` 最小点亮与诊断示例
 - [examples/ESP32S3/Official_Showcase_ESP32S3_741CS086](./examples/ESP32S3/Official_Showcase_ESP32S3_741CS086)：将官方 `Common` 示例整理后的 `ESP32-S3` 展示示例
+- [examples/ESP32S3/EPD_E2B98JS0B5_ESP32S3](./examples/ESP32S3/EPD_E2B98JS0B5_ESP32S3)：12 寸 8 页图库、测试卡、半屏及纯色测试，默认使用当前实物已验证的 A8 / 从片选常选中方式
+- [examples/ESP32S3/EPD_B98_OTP_ESP32S3](./examples/ESP32S3/EPD_B98_OTP_ESP32S3)：不启动升压和刷新的只读 OTP 诊断
+- [platformio.ini](./platformio.ini)：12 寸及原有 7.4 寸示例的编译配置
+- [tools/test_native.py](./tools/test_native.py)：无需硬件的 SPI 数据模拟验证
 
 ## 硬件说明
 
@@ -153,10 +170,17 @@ pervasivedisplays_epd/
 ├─ examples/
 │  ├─ Common/
 │  └─ ESP32S3/
+│     ├─ EPD_B98_OTP_ESP32S3/
+│     ├─ EPD_E2B98JS0B5_ESP32S3/
 │     ├─ EPD_741CS086_ESP32S3/
 │     └─ Official_Showcase_ESP32S3_741CS086/
+├─ docs/
 ├─ img/
 ├─ src/
+├─ tests/
+├─ tools/
+├─ library.properties
+├─ platformio.ini
 ├─ LICENSE
 └─ README.md
 ```
@@ -182,6 +206,8 @@ pervasivedisplays_epd/
 - `741CS086` 点亮与屏参映射
 - 合集示例整理
 - 屏幕诊断页面
+- 12 寸 BWR 驱动、当前接线下的两个半屏分别写入及 OTP 诊断
+- SPI 模拟测试及多示例编译配置
 
 ## 许可证
 

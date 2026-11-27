@@ -7,7 +7,7 @@
 ///
 /// @author Rei Vilo
 /// @date 21 Jan 2025
-/// @version 812
+/// @version 821
 ///
 /// @copyright (c) Rei Vilo, 2010-2025
 /// @copyright All rights reserved
@@ -41,7 +41,7 @@
 ///
 /// @brief Library release number
 ///
-#define PDLS_EXT3_BASIC_RELEASE 812
+#define PDLS_EXT3_BASIC_RELEASE 821
 
 #include "Screen_EPD_EXT3.h"
 

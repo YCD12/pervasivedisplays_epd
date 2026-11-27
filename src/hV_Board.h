@@ -186,6 +186,8 @@ class hV_Board
 
     pins_t b_pin;
     uint16_t b_delayCS = 50; // ms
+    bool b_splitCommandData = false; // Old vendor protocol releases CS between command and data.
+    bool b_slaveAlwaysSelected = false; // Explicit wiring mode: slave CS is held LOW externally.
     uint8_t b_family;
     uint8_t b_fsmPowerScreen = FSM_OFF;
 

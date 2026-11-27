@@ -226,6 +226,7 @@
 #define eScreen_EPD_969_JS_08 SCREEN(SIZE_969, FILM_J, DRIVER_8) ///< reference xE2969JS08x
 #define eScreen_EPD_969_JS_0B SCREEN(SIZE_969, FILM_J, DRIVER_B) ///< reference xE2969JS0Bx
 #define eScreen_EPD_B98_JS_0B SCREEN(SIZE_B98, FILM_J, DRIVER_B) ///< reference xE2B98JS0Bx
+#define eScreen_EPD_B98_JS_0B5 eScreen_EPD_B98_JS_0B ///< E2B98JS0B5, 960 x 768 BWR; defaults to legacy CS/CSS, SingleCS must be selected explicitly
 /// @}
 
 ///
