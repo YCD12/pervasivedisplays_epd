@@ -285,7 +285,8 @@ class Screen_EPD_EXT3 final : public hV_Screen_Buffer, public hV_Utilities_PDLS
     bool u_singleCS = false;
     bool u_slaveAlwaysSelected = false;
     void s_fail(const char * message);
-    bool COG_LargeCJ_waitBusy();
+    bool COG_LargeCJ_waitBusy(uint32_t timeoutMs = 120000UL,
+                             const char * timeoutMessage = "BUSY stayed LOW for 120 s; check BUSY/power, then power-cycle the panel");
 
     void COG_LargeCJ_reset();
     void COG_LargeCJ_readDataOTP(uint16_t & readBytes);

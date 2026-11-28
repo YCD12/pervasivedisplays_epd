@@ -73,16 +73,16 @@ void Screen_EPD_EXT3::COG_LargeCJ_reset()
     b_reset(200, 20, 200, 200, 5); // large
 }
 
-bool Screen_EPD_EXT3::COG_LargeCJ_waitBusy()
+bool Screen_EPD_EXT3::COG_LargeCJ_waitBusy(uint32_t timeoutMs, const char * timeoutMessage)
 {
     const uint32_t started = millis();
     while (digitalRead(b_pin.panelBusy) != HIGH)
     {
-        if ((uint32_t)(millis() - started) >= 120000UL)
+        if ((uint32_t)(millis() - started) >= timeoutMs)
         {
             digitalWrite(b_pin.panelCS, HIGH);
             if (b_pin.panelCSS != NOT_CONNECTED) digitalWrite(b_pin.panelCSS, HIGH);
-            s_fail("BUSY stayed LOW for 120 s; check BUSY/power, then power-cycle the panel");
+            s_fail(timeoutMessage);
             return false;
         }
         delay(32);
@@ -103,6 +103,12 @@ void Screen_EPD_EXT3::COG_LargeCJ_readDataOTP(uint16_t & _readBytes)
     if ((b_family == FAMILY_LARGE) and (b_pin.panelCSS != NOT_CONNECTED))
     {
         digitalWrite(b_pin.panelCSS, HIGH); // Unselect slave panel
+    }
+
+    if (u_eScreen_EPD == eScreen_EPD_B98_FS_08 &&
+        !COG_LargeCJ_waitBusy(3000UL, "B98 BUSY stayed LOW after reset. Check BUSY, RESET and 3.3V."))
+    {
+        return;
     }
 
     // Read OTP

@@ -1,10 +1,52 @@
 # E2B98JS0B5 / ESP32-S3 适配与验证
 
-**当前配置：`platformio.ini` 中的 `b98_bwr_uart`，已烧录并通过实机完整图像验证。** 当前实物为 16 MB ESP32-S3 + CH343 / COM8，使用旧版 A8 / G2.1 协议。用户确认黑／红半屏诊断成功，并提供完整 `960×768` 三色图照片，标题仅出现一次，原先的半屏重复已解决。完整调试过程见 [实机记录](bringup-2026-11-27.md)。
+## Seeed XIAO ESP32S3 接线与点亮
 
-整屏缓冲为 `960×768`，黑、红图层各 `92,160` 字节，共 `184,320` 字节（180 KiB）。本机未启用 PSRAM，使用内部堆即可分配。SPI 写入为 2 MHz，串口为 115200。
+使用 InkSight 的 `epd_75_xiao_esp32s3` 与 `epd_583_xiao_esp32s3` 共用的 `BOARD_PROFILE_XIAO_ESP32S3` 接线。将屏幕排线接入带升压电路的 B98 驱动板。该固件使用 A8 / G2.1 协议，适用于从片选保持低电平的转接板。
 
-## 当前适配状态
+| 驱动板标识 | XIAO 接线 |
+| --- | --- |
+| SCL / SCK | D8 / GPIO7 |
+| SDI / SDA | D10 / GPIO9，双向 SDIO，用于读取 OTP |
+| CS / CSB | D7 / GPIO44，主片选 |
+| D/C | GPIO10 |
+| RES / RST | GPIO38 |
+| BUSY | D3 / GPIO4，低电平忙 |
+| 3.3V | 3V3 |
+| GND | GND |
+
+GPIO10 和 GPIO38 通过支持这两个信号的底板或对应引出点连接。XIAO 的 D10 排针对应 GPIO9，接 SDIO。D9（MISO）留空。[Seeed 官方引脚图](https://wiki.seeedstudio.com/cn/xiao_esp32s3_getting_started/)
+
+XIAO 环境使用板载 8 MB Flash、PSRAM 和原生 USB CDC。USB 接入后，在仓库根目录运行以下命令。
+
+```powershell
+pio run -e b98_bwr_xiao_esp32s3 -t upload
+pio device monitor -e b98_bwr_xiao_esp32s3 -b 115200
+```
+
+烧录和串口监视使用 XIAO 当前的 COM 口。需要手动指定时先运行 `pio device list`，再给烧录命令添加 `--upload-port` 或给监视命令添加 `--port`。
+
+如果 PowerShell 找不到 `pio`，可用 `& "$env:USERPROFILE\.platformio\penv\Scripts\platformio.exe"` 替代命令中的 `pio`。
+
+上电通过 OTP 检查后自动刷一张 `960×768` 黑白红测试卡。实机串口记录了两次一致的 A8 OTP 读数，并在 `47,607 ms` 后报告 `Refresh sequence completed`。可发送 `t` 重刷测试卡，或发送 `s` 检查两半屏。若需要独立读取 OTP，可烧录 `b98_otp_xiao_esp32s3`。
+
+`b98_bwr_xiao_esp32s3` 为 EE04 启用了 `EPD_EE04_BATTERY`。测试卡显示刷新前测得的 `VBAT`，串口发送 `v` 可查看实时电压，发送 `t` 可更新测试卡。固件用 GPIO6 开启采样，等待 10 ms，在 GPIO1 读取板载分压后关闭采样。[EE04 原理图](https://files.seeedstudio.com/wiki/Epaper/EE04/XIAO_ePaper_Display_Board_EE04_SCH_V1.2.pdf)
+
+EE04 有三个用户键和一个硬件复位键。用户键可在八张演示图之间循环。[Seeed 按键说明](https://wiki.seeedstudio.com/epaper_ee04/#buttons)
+
+| EE04 按键 | GPIO | 短按动作 |
+| --- | --- | --- |
+| KEY0 | GPIO2 | 上一张演示图 |
+| KEY1 | GPIO3 | 下一张演示图，从测试卡进入第 1 张 |
+| KEY2 | GPIO5 | 返回三色测试卡，重新采样 `VBAT` |
+
+每次翻页执行一次全刷，约需 48 秒。刷新期间只保留最后一次按键，当前页面刷完后执行。
+
+## DevKitC 实测状态
+
+`b98_bwr_uart` 已在 16 MB ESP32-S3 + CH343 / COM8 上通过实机完整图像验证，使用旧版 A8 / G2.1 协议。用户确认黑／红半屏诊断成功，并提供完整 `960×768` 三色图照片，标题仅出现一次，原先的半屏重复已解决。[实机记录](bringup-2026-11-27.md)
+
+整屏缓冲为 `960×768`，黑、红图层各 `92,160` 字节，共 `184,320` 字节（180 KiB）。DevKitC 使用内部堆分配。SPI 写入为 2 MHz，串口为 115200。
 
 实物的 A8 OTP 返回稳定的 A5 头和两个相同的 80 字节读数，单控制器窗口为 `480×768`，每个半屏颜色图层 `46,080` 字节。早期直接广播一份半屏图像会在两边重复显示。
 
@@ -14,7 +56,7 @@
 
 库中仍保留独立双片选的 `Automatic` 接口，以及 `480×768` 单窗口的 `SingleCS` 接口。日常编译配置已精简为当前实机显示、OTP 诊断和原有 7.4 寸示例；原有 7.4 寸接口默认值保持 `Automatic`。
 
-## ESP32-S3 侧接线
+## DevKitC 侧接线
 
 连接到具备完整升压电路的屏幕驱动板，沿用原 7.4 寸工程的 GPIO：
 
@@ -71,8 +113,10 @@ pio device monitor --port COM8 -b 115200
 
 | 环境 | 用途 |
 | --- | --- |
-| `b98_bwr_uart` | 推荐：当前接线、CH343/UART、16 MB Flash、A8 协议、完整 960×768 测试图 |
-| `b98_otp_uart` | 当前 CH343 接入方式的诊断，包含旧版 A8 回读及 GPIO 输入检查 |
+| `b98_bwr_xiao_esp32s3` | InkSight 7.5 寸和 5.83 寸 XIAO 接线、原生 USB、8 MB Flash，上电刷一张完整三色测试卡 |
+| `b98_otp_xiao_esp32s3` | 同一 XIAO 接线的 OTP 和 GPIO 诊断 |
+| `b98_bwr_uart` | DevKitC 接线、CH343/UART、16 MB Flash、A8 协议，上电播放图库 |
+| `b98_otp_uart` | CH343 接入方式的诊断，包含旧版 A8 回读及 GPIO 输入检查 |
 | `741_bw` | 原有 741CS086 最小诊断示例 |
 | `741_showcase` | 原有 741CS086 官方示例合集 |
 
@@ -99,6 +143,7 @@ if (!screen.isReady()) {
 
 | 日志或现象 | 下一步 |
 | --- | --- |
+| `B98 BUSY stayed LOW after reset` | 面板复位后未就绪。确认驱动板输入为 3.3V 且共地，核对 XIAO D3→BUSY、GPIO38→RST 和 FPC 接触方向 |
 | `OTP is all 00/FF` | 检查供电、FPC 方向、CS、RESET、SDIO 回读及引脚映射 |
 | `OTP reads differ` | 检查 SDIO 回读和连接稳定性；不应继续使用不稳定参数刷新 |
 | `legacy 480x768 half-panel window` | 检查是否误选 B9 单 CS 参考配置；当前实物使用 `b98_bwr_uart` 的 A8 协议与两个半屏分别写入 |
@@ -113,7 +158,7 @@ if (!screen.isReady()) {
 
 运行 `python tools/test_native.py`（需要 g++）可验证生产驱动生成的 SPI 数据。测试覆盖两个完整颜色图层、主从半屏排列、跨中线及字节边界的像素、BWR 关电顺序、温度参数、PSRAM 分配失败后的内部堆回退、内存不足、异常 OTP、单 CS 误用已知半屏窗口、刷新前后的 BUSY 超时及 BUSY 延迟拉低。测试使用合成参数和当前实物的只读 OTP 记录，在模拟 SPI 上执行；实机参数在每次启动时从屏幕读取。
 
-当前传输模拟另覆盖实测 A8 OTP、两片独立 CS，以及从片选固定低时先广播后覆盖从屏的图像排列；9 项测试通过。驱动点亮基线的完整三色测试卡已由用户照片确认，刷新耗时 `47,732 ms`。后续 8 页图库已编译、烧录并完成总览及官方位图刷新流程；用户已确认第 7 页官方位图完整、黑白红颜色正常，全部 8 页的布局与导航另经过本机检查，详见 [图库记录](B98_GALLERY.md)。工具链为 Espressif32 6.11.0 / Arduino-ESP32 2.0.17。这些实机结果对应当前屏幕和转接板的接线。
+传输模拟也覆盖复位后 BUSY 持续为低、实测 A8 OTP、两片独立 CS，以及从片选固定低时先广播后覆盖从屏的图像排列。DevKitC 上的完整三色测试卡已由用户照片确认，刷新耗时 `47,732 ms`。后续 8 页图库已编译、烧录并完成总览及官方位图刷新流程；用户已确认第 7 页官方位图完整、黑白红颜色正常，全部 8 页的布局与导航另经过本机检查，详见 [图库记录](B98_GALLERY.md)。工具链为 Espressif32 6.11.0 / Arduino-ESP32 2.0.17。这些实机结果对应当时的 DevKitC 与转接板接线。
 
 ## 参考与选择依据
 

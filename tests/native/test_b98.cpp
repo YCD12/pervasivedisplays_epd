@@ -363,6 +363,18 @@ void testRejectedInputs()
     std::cout << "PASS: missing CSS, uniform/unstable OTP, legacy half-window, allocation failure\n";
 }
 
+void testBusyAfterReset()
+{
+    reset();
+    panel.ready = false;
+    Screen_EPD_EXT3 screen(eScreen_EPD_B98_FS_08, board(), 2000000, EPD_PanelInterface::SlaveAlwaysSelected);
+    screen.begin();
+    require(!screen.isReady() && screen.lastError(), "B98 accepted BUSY LOW after reset");
+    require(std::string(screen.lastError()).find("after reset") != std::string::npos, "Missing BUSY-after-reset diagnostic");
+    require(panel.spi3Writes.empty() && panel.transactions.empty(), "B98 sent SPI traffic before the panel was ready");
+    std::cout << "PASS: B98 BUSY timeout after reset, before OTP\n";
+}
+
 void testBusyTimeout(bool afterRefresh)
 {
     reset();
@@ -404,6 +416,7 @@ int main()
         testImageTransport(true);
         testImageTransport(false);
         testRejectedInputs();
+        testBusyAfterReset();
         testBusyTimeout(false);
         testBusyTimeout(true);
         testDeferredBusy();

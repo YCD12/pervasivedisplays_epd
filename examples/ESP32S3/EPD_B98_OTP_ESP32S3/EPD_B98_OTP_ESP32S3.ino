@@ -5,13 +5,20 @@
 #include "PDLS_EXT3_Basic_Global.h"
 
 #if !defined(ARDUINO_ARCH_ESP32) || !defined(CONFIG_IDF_TARGET_ESP32S3)
-#error This example requires an ESP32-S3 board (default SCK=12, MOSI/SDIO=11).
+#error This example requires an ESP32-S3 board.
 #endif
 
-constexpr uint8_t PIN_BUSY = 6;
-constexpr uint8_t PIN_DC = 7;
-constexpr uint8_t PIN_RESET = 8;
-constexpr uint8_t PIN_CS = 10;
+#if defined(ARDUINO_XIAO_ESP32S3)
+static_assert(SCK == 7 && MOSI == 9, "InkSight uses XIAO D8 for SCK and D10 for SDIO");
+const pins_t &boardPins = boardXiaoESP32S3_InkSight;
+#else
+const pins_t &boardPins = boardESP32S3DevKitC;
+#endif
+
+const uint8_t PIN_BUSY = boardPins.panelBusy;
+const uint8_t PIN_DC = boardPins.panelDC;
+const uint8_t PIN_RESET = boardPins.panelReset;
+const uint8_t PIN_CS = boardPins.panelCS;
 // Leave disconnected for the user's single-FPC panel. Set only if the actual
 // adapter exposes an independently documented slave chip-select.
 constexpr uint8_t PIN_CSS = NOT_CONNECTED;
@@ -62,21 +69,41 @@ bool readPanelOTP(uint8_t * otp, uint16_t byteCount = 128, uint8_t command = 0xb
     digitalWrite(PIN_DC, HIGH);
     digitalWrite(PIN_RESET, HIGH);
     delay(200);
+    const int resetIdle = digitalRead(PIN_RESET);
+    const int busyIdle = digitalRead(PIN_BUSY);
     digitalWrite(PIN_RESET, LOW);
     delay(200);
-    mySerial.println(formatString("During RESET LOW: BUSY=%i", digitalRead(PIN_BUSY)));
+    const int resetAsserted = digitalRead(PIN_RESET);
+    const int busyDuringReset = digitalRead(PIN_BUSY);
     digitalWrite(PIN_RESET, HIGH);
-    delay(200);
 
-    const uint32_t start = millis();
-    while (digitalRead(PIN_BUSY) == LOW)
+    const uint32_t releasedAt = millis();
+    int busy = busyDuringReset;
+    unsigned transitions = 0;
+    uint32_t elapsed;
+    do
     {
-        if ((uint32_t)(millis() - start) >= 3000UL)
-        {
-            mySerial.println("BUSY stayed LOW after reset. Check BUSY, RESET and 3.3V.");
-            return false;
-        }
-        delay(10);
+        const int level = digitalRead(PIN_BUSY);
+        if (level != busy) ++transitions;
+        busy = level;
+        delay(1);
+        elapsed = millis() - releasedAt;
+    } while (elapsed < 200UL || (busy == LOW && elapsed < 3200UL));
+
+    const int resetReleased = digitalRead(PIN_RESET);
+    mySerial.println(formatString("RESET GPIO%i readback (idle/asserted/released)=%i/%i/%i",
+        PIN_RESET, resetIdle, resetAsserted, resetReleased));
+    mySerial.println(formatString("BUSY GPIO%i (idle/during/after)=%i/%i/%i, transitions after release=%u",
+        PIN_BUSY, busyIdle, busyDuringReset, busy, transitions));
+    if (resetIdle != HIGH || resetAsserted != LOW || resetReleased != HIGH)
+    {
+        mySerial.println("RESET GPIO readback disagrees with its output. Check the RESET connection.");
+        return false;
+    }
+    if (busy == LOW)
+    {
+        mySerial.println("BUSY stayed LOW after reset. Check BUSY, RESET and 3.3V.");
+        return false;
     }
 
     hV_HAL_SPI3_begin(); // Reads return on MOSI/SDIO, not the MISO pin.

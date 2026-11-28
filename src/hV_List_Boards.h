@@ -197,6 +197,24 @@ const pins_t boardESP32S3DevKitC =
     .cardDetect = NOT_CONNECTED, ///< Separate SD-card board
 };
 
+/// @brief Seeed XIAO ESP32S3 using InkSight's 7.5-inch and 5.83-inch wiring
+/// @note Default SPI pins are SCK=D8/GPIO7 and MOSI/SDIO=D10/GPIO9.
+const pins_t boardXiaoESP32S3_InkSight =
+{
+    .panelBusy = 4, ///< D3
+    .panelDC = 10, ///< GPIO10
+    .panelReset = 38, ///< GPIO38
+    .flashCS = NOT_CONNECTED,
+    .panelCS = 44, ///< D7
+    .panelCSS = NOT_CONNECTED, ///< Slave CS is held low by the adapter
+    .flashCSS = NOT_CONNECTED,
+    .touchInt = NOT_CONNECTED,
+    .touchReset = NOT_CONNECTED,
+    .panelPower = NOT_CONNECTED,
+    .cardCS = NOT_CONNECTED,
+    .cardDetect = NOT_CONNECTED,
+};
+
 /// @}
 
 ///
